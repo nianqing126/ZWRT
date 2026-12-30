@@ -1,0 +1,58 @@
+name: Sync master from upstream ZWRT
+
+# 每天北京时间 03:00（UTC 前一天 19:00）将本 fork 的 master 快进同步到
+# fxfall/ZWRT 的 master；仅允许 fast-forward，不覆盖本地提交，
+# 不删除或改动已恢复的 next 分支。支持 Actions 页面手动 Run workflow。
+on:
+  schedule:
+    - cron: '0 19 * * *'   # 北京时间 03:00（UTC 19:00）
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream-master
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout fork master
+        uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Fast-forward master to upstream
+        run: |
+          set -euo pipefail
+          export TZ=Asia/Shanghai
+          echo "==> 同步时间: $(date '+%Y-%m-%d %H:%M:%S %Z')"
+          git remote add upstream https://github.com/fxfall/ZWRT.git ||             git remote set-url upstream https://github.com/fxfall/ZWRT.git
+          git fetch upstream master
+
+          LOCAL="$(git rev-parse HEAD)"
+          UPSTREAM="$(git rev-parse FETCH_HEAD)"
+          echo "fork    master: ${LOCAL}"
+          echo "upstream master: ${UPSTREAM}"
+
+          if [ "$LOCAL" = "$UPSTREAM" ]; then
+            echo "==> 已是最新，无需同步"
+            exit 0
+          fi
+
+          if ! git merge-base --is-ancestor "$LOCAL" "$UPSTREAM"; then
+            echo "::warning::fork master 与上游已分叉，无法快进，跳过同步以保护本地提交与 next 分支"
+            echo "==> fork 本地独有提交:"
+            git log --oneline "$UPSTREAM..$LOCAL" | head -20 || true
+            exit 0
+          fi
+
+          echo "==> 待同步的上游提交:"
+          git log --oneline "$LOCAL..$UPSTREAM" | head -20
+          git merge --ff-only FETCH_HEAD
+          git push origin master
+          echo "==> 同步完成: $(git rev-parse --short HEAD)"
