@@ -1,8 +1,10 @@
 name: Sync master from upstream ZWRT
 
-# 每天北京时间 03:00（UTC 前一天 19:00）将本 fork 的 master 快进同步到
-# fxfall/ZWRT 的 master；仅允许 fast-forward，不覆盖本地提交，
-# 不删除或改动已恢复的 next 分支。支持 Actions 页面手动 Run workflow。
+# 每天北京时间 03:00（UTC 前一天 19:00）同步 fxfall/ZWRT 的 master 到本 fork。
+# - 上游有新提交且可直接快进时：fast-forward
+# - 本 fork 因保留本工作流文件与上游分叉时：三方合并（保留本地文件，吸收上游源码）
+# - 出现合并冲突时自动中止并告警，不覆盖任何本地内容
+# 绝不删除或改动已恢复的 next 分支。支持 Actions 页面手动 Run workflow。
 on:
   schedule:
     - cron: '0 19 * * *'   # 北京时间 03:00（UTC 19:00）
@@ -26,12 +28,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: true
 
-      - name: Fast-forward master to upstream
+      - name: Sync master from upstream
         run: |
           set -euo pipefail
           export TZ=Asia/Shanghai
           echo "==> 同步时间: $(date '+%Y-%m-%d %H:%M:%S %Z')"
-          git remote add upstream https://github.com/fxfall/ZWRT.git ||             git remote set-url upstream https://github.com/fxfall/ZWRT.git
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/fxfall/ZWRT.git || \
+            git remote set-url upstream https://github.com/fxfall/ZWRT.git
           git fetch upstream master
 
           LOCAL="$(git rev-parse HEAD)"
@@ -44,15 +49,23 @@ jobs:
             exit 0
           fi
 
-          if ! git merge-base --is-ancestor "$LOCAL" "$UPSTREAM"; then
-            echo "::warning::fork master 与上游已分叉，无法快进，跳过同步以保护本地提交与 next 分支"
-            echo "==> fork 本地独有提交:"
-            git log --oneline "$UPSTREAM..$LOCAL" | head -20 || true
+          if git merge-base --is-ancestor "$LOCAL" "$UPSTREAM"; then
+            echo "==> 上游新增提交，执行快进:"
+            git log --oneline "$LOCAL..$UPSTREAM" | head -20
+            git merge --ff-only FETCH_HEAD
+          elif git merge-base --is-ancestor "$UPSTREAM" "$LOCAL"; then
+            echo "==> 本 fork 已包含上游全部提交（本地独有提交见下），无需同步:"
+            git log --oneline "$UPSTREAM..$LOCAL" | head -20
             exit 0
+          else
+            echo "==> 与上游分叉，执行三方合并以吸收上游源码并保留本 fork 工作流:"
+            git log --oneline "$LOCAL..$UPSTREAM" | head -20
+            if ! git merge --no-edit FETCH_HEAD; then
+              git merge --abort || true
+              echo "::warning::合并存在冲突，已自动中止，源码与本地文件保持原样"
+              exit 0
+            fi
           fi
 
-          echo "==> 待同步的上游提交:"
-          git log --oneline "$LOCAL..$UPSTREAM" | head -20
-          git merge --ff-only FETCH_HEAD
           git push origin master
           echo "==> 同步完成: $(git rev-parse --short HEAD)"
